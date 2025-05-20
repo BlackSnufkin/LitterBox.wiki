@@ -6,7 +6,7 @@ For advanced topics and new guides, see pages below as they are created.
 
 ---
 
-## Sections
+## Modules
 
 - [[New Scanner]]
 
