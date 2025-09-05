@@ -26,9 +26,9 @@ graph TD
     PE_ANALYSIS --> ANALYSIS_ENGINE[Analysis Manager<br/>Tool Orchestration<br/>Result Aggregation]
     PID_VALIDATOR --> DYNAMIC_ANALYZERS
     
-    ANALYSIS_ENGINE --> STATIC_ANALYZERS[Static Analysis Tools<br/>YARA Static Scanner<br/>CheckPLZ Threat Detector<br/>Stringnalyzer Extractor]
+    ANALYSIS_ENGINE --> STATIC_ANALYZERS[**Static Analysis Tools**<br/>• YARA Scanner<br/>• CheckPLZ<br/>• Stringnalyzer]
     
-    ANALYSIS_ENGINE --> DYNAMIC_ANALYZERS[Dynamic Analysis Tools<br/>YARA Dynamic Scanner<br/>PE-Sieve Injection Detector<br/>Moneta Memory Analyzer<br/>Patriot Behavior Monitor<br/>Hunt Sleeping Beacons<br/>RedEdr ETW Monitor]
+    ANALYSIS_ENGINE --> DYNAMIC_ANALYZERS[**Dynamic Analysis Tools**<br/>• YARA Scanner<br/>• PE-Sieve<br/>• Moneta<br/>• Patriot<br/>• Hunt Sleeping Beacons<br/>• RedEdr]
     
     STATIC_ANALYZERS --> RISK_ENGINE[Risk Calculator<br/>Multi-factor Scoring<br/>Threat Classification<br/>Runtime-aware Assessment]
     DYNAMIC_ANALYZERS --> RISK_ENGINE
@@ -38,11 +38,11 @@ graph TD
     
     RISK_ENGINE --> RESULT_PROCESSOR[Result Handler<br/>Data Formatting<br/>Report Generation<br/>Template Rendering]
     
+    RESULT_PROCESSOR --> WEB_DISPLAY[Web Dashboard<br/>Interactive Results<br/>HTML Templates]
     RESULT_PROCESSOR --> OUTPUT{Output Format}
     
-    OUTPUT -->|Web Interface| WEB_DISPLAY[Web Dashboard<br/>Interactive Results<br/>HTML Templates]
-    OUTPUT -->|API Response| JSON_API[JSON API<br/>Structured Data<br/>REST Endpoints]
-    OUTPUT -->|Report Export| FILE_EXPORT[Report Export<br/>HTML Reports<br/>Downloadable Files]
+    OUTPUT -->|API| JSON_API[JSON API<br/>Structured Data<br/>REST Endpoints]
+    OUTPUT -->|Export| FILE_EXPORT[Report Export<br/>HTML Reports<br/>Downloadable Files]
     
     subgraph STORAGE[Data Storage]
         FILE_STORE[(Upload Folder<br/>Original Samples)]
@@ -83,13 +83,12 @@ graph TD
     classDef specialized fill:#ec4899,stroke:#be185d,stroke-width:2px,color:#fff
     classDef management fill:#6b7280,stroke:#374151,stroke-width:2px,color:#fff
     
-    class LITTERBOX_INTERFACE,TARGETED_PAYLOAD interface
+    class LITTERBOX_INTERFACE,TARGETED_PAYLOAD,WEB_DISPLAY interface
     class FILE_UPLOAD,PID_INPUT,FILE_HANDLER,PID_VALIDATOR,TYPE_ROUTER,PE_EXT,SYS_EXT,OFFICE_EXT,LNK_EXT processing
     class PE_ANALYSIS,DRIVER_ANALYSIS,OFFICE_ANALYSIS,LNK_ANALYSIS,STATIC_ANALYZERS,DYNAMIC_ANALYZERS analysis
     class ANALYSIS_ENGINE,RISK_ENGINE,RESULT_PROCESSOR,OUTPUT orchestration
-    class WEB_DISPLAY,JSON_API,FILE_EXPORT outputs
+    class JSON_API,FILE_EXPORT outputs
     class STORAGE,FILE_STORE,RESULT_STORE,CONFIG_STORE,SIGNATURE_STORE,HOLYGRAIL_POLICIES,FUZZY_DB storage
     class ADVANCED,SIMILARITY,BASELINE specialized
     class MANAGEMENT,HEALTH,CLEANUP management
-
 ```
