@@ -5,6 +5,6 @@ All main documentation is in the [README](https://github.com/BlackSnufkin/Litter
 For advanced topics and new guides, see pages below as they are created.
 
 ---
--[[Application Architecture]]
+- [[Application Architecture]]
 - [[New Scanner]]
 
