@@ -1,6 +1,6 @@
 # Blender Scanner
 
-The Blender Scanner collects IOCs from running system processes and compares them against payload analysis results to identify behavioral similarities.
+The Blender Scanner compares your payload's IOCs with running processes to find which ones have similar IOCs, giving you better injection targets.
 
 ## How It Works
 
