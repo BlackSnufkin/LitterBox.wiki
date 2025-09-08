@@ -49,7 +49,7 @@ Scanners/Yara/
 1. Create new `.yar` file in `Rules/` directory
 2. Add include statement to `LitterBox.yar`:
 ```yara
-include ".\Rules\YourNewRules.yar"
+include ".\rules\YourNewRules.yar"
 ```
 
 ### Method 2: Edit Existing Rule File
@@ -98,7 +98,7 @@ try {
 
 **Usage:**
 ```powershell
-.\generate_rules.ps1 -RulesDirectory ".\Scanners\Yara\Rules" -OutputFile "LitterBox.yar"
+.\generate_rules.ps1 -RulesDirectory ".\Scanners\Yara\rules" -OutputFile "LitterBox.yar"
 ```
 
 ## Analysis Modes
