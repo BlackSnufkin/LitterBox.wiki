@@ -1,119 +1,183 @@
 # YARA Rules Management
 
-LitterBox runs YARA in two analysis modes using the same rules file.
+LitterBox runs YARA in two complementary lanes against the same rules file:
+
+- **Static** — scans the uploaded file on disk.
+- **Dynamic** — scans the running process memory of the executed payload (or any live PID).
+
+Both lanes contribute to the **[[Detection Score Explained]]** number. Both use `Scanners/Yara/LitterBox.yar`.
+
+---
 
 ## Configuration
 
-Both static and dynamic analysis use the same YARA rules:
-
 ```yaml
-static.yara:
-  rules_path: ".\\Scanners\\Yara\\LitterBox.yar"
-  command: "{tool_path} -s -m {rules_path} {file_path}"
+# Config/config.yaml
+analysis:
+  static:
+    yara:
+      enabled: true
+      tool_path: ".\\Scanners\\Yara\\yara64.exe"
+      command: "{tool_path} -s -m {rules_path} {file_path}"
+      rules_path: ".\\Scanners\\Yara\\LitterBox.yar"
+      timeout: 120
 
-dynamic.yara:
-  rules_path: ".\\Scanners\\Yara\\LitterBox.yar"
-  command: "{tool_path} -s -m {rules_path} {pid}"
+  dynamic:
+    yara:
+      enabled: true
+      tool_path: ".\\Scanners\\Yara\\yara64.exe"
+      command: "{tool_path} -s -m {rules_path} {pid}"
+      rules_path: ".\\Scanners\\Yara\\LitterBox.yar"
+      timeout: 120
 ```
 
-## Rules File Structure
+Same `rules_path` for both lanes — keep one rule pack synchronized across modes.
 
-**Main File:** `.\Scanners\Yara\LitterBox.yar`
+---
 
-LitterBox.yar is a master include file that references all individual rule files in the Rules subdirectory:
+## Directory layout
 
-```yara
-include ".\rules\Linux_Backdoor_Bash.yar"
-include ".\rules\Windows_Trojan_Cobalt.yar"
-include ".\rules\Technique_ProcessHollowing.yar"
-include ".\rules\Tool_Mimikatz.yar"
-// ... more includes
-```
-
-## Directory Structure
 ```
 Scanners/Yara/
-├── yara64.exe
-├── LitterBox.yar              # Master include file
-└── Rules/                     # Individual rule files
+├── yara64.exe                      # YARA scanner binary
+├── LitterBox.yar                   # Master include file (one entry per Rules/ file)
+└── Rules/
     ├── Linux_Backdoor_Bash.yar
     ├── Windows_Trojan_Cobalt.yar
     ├── Technique_ProcessHollowing.yar
     ├── Tool_Mimikatz.yar
-    └── ... (other .yar files)
+    └── ... (one .yar per rule family)
 ```
 
-## Adding New Rules
+`LitterBox.yar` is purely an aggregator — it `include`s every individual `.yar` under `Rules/`:
 
-### Method 1: Create New Rule File
-1. Create new `.yar` file in `Rules/` directory
-2. Add include statement to `LitterBox.yar`:
 ```yara
-include ".\rules\YourNewRules.yar"
+include ".\Rules\Linux_Backdoor_Bash.yar"
+include ".\Rules\Windows_Trojan_Cobalt.yar"
+include ".\Rules\Technique_ProcessHollowing.yar"
+include ".\Rules\Tool_Mimikatz.yar"
+// ...
 ```
 
-### Method 2: Edit Existing Rule File
-Edit any existing `.yar` file in the `Rules/` directory
+Splitting per-family means you can disable a noisy rule pack by commenting out one `include` line without touching the underlying ruleset.
 
-## Helper Script
+---
 
-**Generate Master Rules File** - PowerShell script to automatically create include statements:
+## Severity tagging — required for scoring
+
+The detection score uses YARA rule **metadata** to weight matches. Every rule that should contribute to scoring must declare a `severity` in its meta block:
+
+```yara
+rule My_Detection {
+    meta:
+        author = "..."
+        severity = "HIGH"   // CRITICAL | HIGH | MEDIUM | LOW | INFO
+        description = "Catches X"
+    strings:
+        $s1 = "..."
+    condition:
+        any of them
+}
+```
+
+Severity weights ([`risk_analyzer.py`](https://github.com/BlackSnufkin/LitterBox/blob/main/app/utils/risk_analyzer.py#L8)):
+
+| Severity | Weight | Approx. meaning |
+|---|---|---|
+| `CRITICAL` | 100 | Definitive, family-specific signature (Mimikatz strings, Cobalt Strike beacon stub, etc.) |
+| `HIGH` | 80 | Strong technique match (process hollowing, RWX shellcode, syscall stubs) |
+| `MEDIUM` | 50 | Generic but suspicious patterns (default — assigned when severity is missing or unknown) |
+| `LOW` | 20 | Weak indicators, possibly noisy |
+| `INFO` | 5 | Surface match for visibility, not detection |
+
+Numeric severity (`severity = 100`) also works and maps to the same buckets via `NUMERIC_SEVERITY_MAP`.
+
+Multiple matches at the same severity get diminishing returns — first match full weight, subsequent at `0.5^N`. So 5 LOW matches don't sum to a CRITICAL: scoring is anti-spam by design.
+
+---
+
+## Adding rules
+
+**Option A — drop a new file:**
+
+1. Create `Scanners/Yara/Rules/Your_New_File.yar`.
+2. Add one line to `Scanners/Yara/LitterBox.yar`:
+
+```yara
+include ".\Rules\Your_New_File.yar"
+```
+
+**Option B — edit an existing family file:** add the rule to the appropriate `Rules/<family>.yar`. No `LitterBox.yar` change needed.
+
+Restart isn't necessary — YARA is invoked fresh per analysis run, so updates take effect on the next scan.
+
+---
+
+## Regenerating `LitterBox.yar` from the Rules folder
+
+Drop-in helper for when you've batch-added rule files and don't want to hand-edit the master:
 
 ```powershell
+# generate_rules.ps1
 param (
-    [string]$RulesDirectory, # Path to the directory containing .yar files
-    [string]$OutputFile = "master_rules.yar" # Name of the master rules file
+    [string]$RulesDirectory,
+    [string]$OutputFile = "LitterBox.yar"
 )
 
-# Check if the specified directory exists
 if (-Not (Test-Path -Path $RulesDirectory -PathType Container)) {
-    Write-Error "The specified directory does not exist: $RulesDirectory"
+    Write-Error "Directory not found: $RulesDirectory"
     exit 1
 }
 
-# Get all .yar files in the directory
 $yarFiles = Get-ChildItem -Path $RulesDirectory -Filter "*.yar"
 if ($yarFiles.Count -eq 0) {
-    Write-Error "No .yar files found in the directory: $RulesDirectory"
+    Write-Error "No .yar files in $RulesDirectory"
     exit 1
 }
 
-# Write include statements to the master rules file
-try {
-    $outputPath = Join-Path -Path $RulesDirectory -ChildPath $OutputFile
-    # Clear the output file if it exists
-    if (Test-Path $outputPath) {
-        Remove-Item -Path $outputPath -Force
-    }
-    # Write include statements for each .yar file
-    foreach ($file in $yarFiles) {
-        $relativePath = $file.Name
-        Add-Content -Path $outputPath -Value "include `"$relativePath`""
-    }
-    Write-Host "Master rules file generated successfully at: $outputPath"
-} catch {
-    Write-Error "An error occurred while generating the master rules file: $_"
+$outputPath = Join-Path -Path $RulesDirectory -ChildPath $OutputFile
+if (Test-Path $outputPath) { Remove-Item -Path $outputPath -Force }
+
+foreach ($file in $yarFiles) {
+    Add-Content -Path $outputPath -Value "include `".\$($file.Name)`""
 }
+Write-Host "Wrote $outputPath"
 ```
 
-**Usage:**
 ```powershell
-.\generate_rules.ps1 -RulesDirectory ".\Scanners\Yara\rules" -OutputFile "LitterBox.yar"
+.\generate_rules.ps1 -RulesDirectory ".\Scanners\Yara\Rules" -OutputFile "LitterBox.yar"
+# Then move/rename the output up one level if needed.
 ```
 
-## Analysis Modes
+---
 
-### Static Analysis
-- Scans uploaded files
-- Uses `{file_path}` placeholder
-- Command: `yara64.exe -s -m LitterBox.yar sample.exe`
+## Command flags
 
-### Dynamic Analysis  
-- Scans process memory
-- Uses `{pid}` placeholder
-- Command: `yara64.exe -s -m LitterBox.yar 1234`
+YARA is invoked with:
 
-## Command Flags
+| Flag | Effect |
+|---|---|
+| `-s` | Print the actual matched strings (not just rule names) |
+| `-m` | Print metadata (severity, description, etc.) — **required**: the parser reads severity from this output |
 
-- `-s` - Print string matches
-- `-m` - Print metadata
+Without `-m` the static analyzer can't read severity → every match defaults to MEDIUM, which throws off scoring.
+
+---
+
+## Static vs dynamic — what they catch differently
+
+| Lane | Sees | Misses |
+|---|---|---|
+| **Static** (file on disk) | Strings in unpacked code, configuration blobs, hard-coded URLs, embedded shellcode at rest | Anything decrypted or generated at runtime |
+| **Dynamic** (process memory) | Decrypted payload, decoded strings, in-memory shellcode, runtime-patched APIs | Strings in resources never loaded |
+
+Run both. Identical rule, different visibility — many rules fire on one lane but not the other for a given sample, and that's a useful signal in itself.
+
+---
+
+## See also
+
+- **[[Detection Score Explained]]** — exact YARA scoring formula and match-multiplier behavior
+- **[[Configuration Reference]]** — `analysis.static.yara` and `analysis.dynamic.yara` blocks
+- **[[New Scanner]]** — pattern for adding any new analyzer (YARA is one example)
+- [YARA documentation](https://yara.readthedocs.io/) — rule syntax + meta block reference

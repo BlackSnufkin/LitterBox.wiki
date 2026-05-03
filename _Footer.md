@@ -1,0 +1,1 @@
+[Repo](https://github.com/BlackSnufkin/LitterBox) · [Releases](https://github.com/BlackSnufkin/LitterBox/releases) · [CHANGELOG](https://github.com/BlackSnufkin/LitterBox/blob/main/CHANGELOG.md) · [Issues](https://github.com/BlackSnufkin/LitterBox/issues) · [GPLv3](https://github.com/BlackSnufkin/LitterBox/blob/main/LICENSE)

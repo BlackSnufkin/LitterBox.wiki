@@ -1,84 +1,91 @@
 # FuzzyHash Scanner
 
-The FuzzyHash Scanner detects code reuse and similarities between files by analyzing their content at the block level using ssdeep fuzzy hashing.
+Block-level similarity matching against a curated database of known offensive tools. Detects partial code reuse, modified variants, and shared techniques even when whole-file hashes don't match. Powered by [ssdeep](https://ssdeep-project.github.io/ssdeep/).
 
-## What It Does
+It's a doppelganger module, like Blender — surfaces results on `/doppelganger?type=fuzzy` and never feeds the **[[Detection Score Explained]]** number directly. Operators use it as an attribution / variant-detection signal.
 
-The scanner builds a database of known files (tools, malware families, legitimate software) and compares new samples against this database to identify:
+---
 
-- **Code Reuse** - Detect when payloads contain code from known tools
-- **Tool Variants** - Find modified versions of existing tools  
-- **Similar Techniques** - Identify files using similar implementation patterns
-- **Source Attribution** - Link samples to known malware families or tool repositories
+## What it tells you
 
-## How It Works
+- **Code reuse** — which known tool's binary your payload borrows from.
+- **Variants** — modified versions of an existing tool you've already cataloged.
+- **Technique fingerprints** — shellcode / loader patterns shared across families.
+- **Source attribution** — when your DB groups by Git origin, the matched repo is the attribution.
 
-### Database Creation
-`create_db_from_folder()` builds the signature database:
+---
 
-1. **File Discovery** - Recursively scans folder for files matching configured extensions (exe, dll, bin)
-2. **Source Detection** - Uses `find_git_root()` to identify Git repositories and extract remote URLs
-3. **Block Processing** - Calls `_create_blocks()` to split files into 4KB blocks with ssdeep hashes
-4. **Storage** - Compresses and stores all file metadata, block hashes, and raw block data
+## Database — `create_db_from_folder(folder, extensions)`
 
-### Similarity Analysis
-`analyze_files()` compares target files against the database:
+Builds the offensive-tool baseline once, then reads it on every comparison.
 
-1. **Target Processing** - Creates the same 4KB block structure for target files
-2. **Block Matching** - Uses `_compare_blocks()` to find similarities with ssdeep comparison
-3. **Region Detection** - Groups consecutive matching blocks into regions
-4. **Results Ranking** - Returns top 3 matches per file with similarity percentages
+```bash
+# CLI
+grumpycat.py doppelganger-db --folder C:\Tools\Offensive --extensions .exe .dll .bin
+```
 
-## Technical Implementation
+Or via the page (`/doppelganger?type=fuzzy` → "Create database").
 
-### Block-Level Analysis
-Unlike traditional file hashing, this scanner works at the 4KB block level:
+Steps:
 
-- **Granular Detection** - Finds partial matches even in heavily modified files
-- **Region Identification** - Shows exactly which file segments are similar
-- **Content Preservation** - Stores actual block data for hex/ASCII comparison
-- **Flexibility** - Detects similarities regardless of file size differences
+1. **File discovery** — recursive walk of `folder`, filtered by `extensions`.
+2. **Source detection** — `find_git_root()` walks up from each file looking for `.git/config`, parses the remote URL, and tags every file under that repo with the repo's HTTPS URL. Manual SSH→HTTPS rewrite for consistency. Files outside any git tree get a generic `local` tag.
+3. **Block split** — `_create_blocks()` chunks each file into 4 KiB blocks; computes an ssdeep fuzzy hash per block.
+4. **Compress + persist** — entire DB serialized as JSON with shortened keys, then zlib-compressed to `Utils/DoppelgangerDB/FuzzyHash/FuzzyHash.db`.
 
-### Git Repository Integration
-`find_git_root()` organizes files by source:
-- Parses `.git/config` to extract remote repository URLs
-- Converts SSH URLs to HTTPS format for consistency
-- Groups files by their origin (GitHub repos, private collections)
+Block data is stored alongside the hashes so the result page can show the actual matched bytes (hex / ASCII) — not just hash equivalence.
 
-### Database Compression
-All data is stored efficiently:
-- Uses zlib compression on the entire database
-- Shortens JSON keys to minimize storage size
-- Only decompresses block data when needed for display
+---
 
-## Data Structures
+## Comparison — `analyze_files([target], threshold)`
 
-### FileMetadata
-- **Path** - Original file location
-- **MD5** - File hash for deduplication
-- **Size** - File size in bytes
-- **Blocks** - Array of BlockMetadata objects
-- **Date Added** - Timestamp of database entry
+Triggered by `GET /doppelganger?type=fuzzy&hash=<md5>` or the `doppelganger-analyze <hash> --type fuzzy --threshold N` CLI command.
 
-### BlockMetadata
-- **Index** - Block position in file
-- **Hash** - ssdeep fuzzy hash
-- **Offsets** - Start and end positions
-- **Data** - Compressed raw block content
+Steps:
 
-### MatchingRegion
-- **Source/Target Offsets** - Region boundaries in both files
-- **Length** - Total region size
-- **Similarity** - Average similarity score
-- **Block Count** - Number of blocks in region
+1. **Block target** — same 4 KiB block split as DB creation.
+2. **Per-block compare** — `_compare_blocks()` walks the DB and runs ssdeep similarity on every (target_block × db_block) pair.
+3. **Region detection** — consecutive matching blocks at adjacent file offsets are merged into a single region. A 32 KiB matching region is more meaningful than 8 scattered 4 KiB matches.
+4. **Rank** — top 3 source files per target, ordered by aggregate region similarity.
 
-## Use Cases
+`threshold` (0–100) is the ssdeep similarity cutoff — lower threshold = noisier results, higher = stricter. The CLI defaults to 1 (catch anything); the MCP / page UI defaults to 85 (strong matches only).
 
-- **Payload Analysis** - Determine if a sample contains code from known tools
-- **Attribution** - Link malware samples to specific tool families or authors
-- **Variant Detection** - Find modified versions of existing tools in your collection
-- **Code Reuse Research** - Study how code gets reused across different tools and families
+---
 
-## File Storage
+## Why block-level
 
-**Database Location:** `Utils\DoppelgangerDB\FuzzyHash\FuzzyHash.db`
+Whole-file ssdeep is flat — a tool with 100 KiB of unique-to-it code embedded in a 5 MiB host won't match the original tool's hash at all because the host bytes dominate. Block-level matching keeps the small-but-meaningful match visible.
+
+The trade-off is DB size: storing every block's hash + raw bytes is much larger than one hash per file. zlib compression on the entire DB keeps the working file in the tens of MB even with thousands of source files. Decompression is once per query (entire DB lifted into memory, compared, dropped).
+
+---
+
+## Data structures
+
+```python
+FileMetadata     = {path, md5, size, blocks: [BlockMetadata], date_added, source}
+BlockMetadata    = {index, hash, offset_start, offset_end, data (compressed)}
+MatchingRegion   = {source_offsets, target_offsets, length, similarity, block_count}
+```
+
+`source` carries the Git URL when discovered, otherwise `local`. The page groups results by source so an operator can see "matched 30% of XYZ from `github.com/foo/bar`" at a glance.
+
+---
+
+## Storage
+
+| File | Purpose |
+|---|---|
+| `Utils/DoppelgangerDB/FuzzyHash/FuzzyHash.db` | The compressed block-hash database |
+| `Config/config.yaml` → `analysis.doppelganger.db.fuzzy_extensions` | Default extensions for `create_db_from_folder` |
+
+Cleanup endpoint clears the DB along with Uploads/Results — call out the operator before doing this if the DB took a while to build.
+
+---
+
+## See also
+
+- **[[Blender Scanner]]** — the other doppelganger module (live-host runtime IOCs)
+- **[[Detection Score Explained]]** — fuzzy-hash matches don't feed the score directly
+- **[[GrumpyCats CLI]]** — `doppelganger-analyze` and `doppelganger-db` commands
+- [ssdeep](https://ssdeep-project.github.io/ssdeep/) — fuzzy hashing library used under the hood

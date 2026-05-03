@@ -1,356 +1,260 @@
-# Adding Custom Scanners to LitterBox
+# Adding a New Scanner
 
-This guide explains how to add your own custom scanner (analyzer) to the LitterBox malware analysis framework.
+Add a custom subprocess-based analyzer in five steps. The v5 base class (`BaseSubprocessAnalyzer`) does the heavy lifting — you implement output parsing and declare the tool's contract via class attributes. No need to hand-roll `subprocess.Popen` glue.
 
-## Overview of Analyzer Architecture
+If your scanner does its own thing (no external CLI tool — pure-Python analysis on bytes / PE structure / etc.), inherit from `BaseAnalyzer` directly and implement `analyze` + `cleanup` yourself. The driver-style example at the bottom of this page covers that shape.
 
-LitterBox uses a 3-level inheritance structure for analyzers:
+---
 
-1. **BaseAnalyzer** (abstract in manager.py)
-2. **StaticAnalyzer/DynamicAnalyzer** (in respective base.py files)
-3. **Specific analyzer implementations** (your custom analyzer)
+## Architecture refresher
 
-## Step 1: Choose Your Analyzer Type
+```
+BaseAnalyzer (abstract)
+    │
+    └── BaseSubprocessAnalyzer (template-method base for CLI-tool wrappers)
+              │
+              ├── YaraStaticAnalyzer  / YaraDynamicAnalyzer
+              ├── CheckPlzAnalyzer
+              ├── PESieveAnalyzer / MonetaAnalyzer / PatriotAnalyzer
+              ├── HSBAnalyzer / RedEdrAnalyzer
+              └── (your new analyzer)
+```
 
-Determine whether you need a static analyzer (for files) or dynamic analyzer (for processes):
+`BaseSubprocessAnalyzer` lives in [`app/analyzers/base.py`](https://github.com/BlackSnufkin/LitterBox/blob/main/app/analyzers/base.py). It:
 
-- **Static Analyzers**: Analyze file content without execution
-- **Dynamic Analyzers**: Monitor running processes by PID
+- Reads tool config from `self.config['analysis'][<section>][<name>]`.
+- Builds a command via `cfg['command'].format(...)` with named keyword args.
+- Runs the subprocess with timeout + optional cwd.
+- Calls your `_parse_output(stdout)` to convert raw output → structured findings.
+- Wraps the result in a standard envelope (`{status, findings, errors}`).
 
-## Step 2: Create Your Analyzer File
+You declare the tool's contract via class-level attributes; the base class does the rest.
 
-Create a new Python file in the appropriate directory:
+---
 
-- Static: `app/analyzers/static/your_analyzer_name.py`
-- Dynamic: `app/analyzers/dynamic/your_analyzer_name.py`
+## Step 1 — Pick a section
 
-## Step 3: Implement Your Analyzer Class
+| Section | Target | When to pick |
+|---|---|---|
+| `static` | File path | Operates on bytes on disk, no execution required |
+| `dynamic` | PID | Targets a running process by PID |
 
-### For Static Analyzers:
+Static analyzers are run sequentially in parallel (thread pool) over an uploaded file. Dynamic analyzers run in parallel against the spawned payload's PID, except HSB which runs serially after the parallel batch (see `_SERIAL_DYNAMIC_ANALYZERS` in [`manager.py`](https://github.com/BlackSnufkin/LitterBox/blob/main/app/analyzers/manager.py#L56)).
+
+---
+
+## Step 2 — Create the analyzer class
 
 ```python
-# app/analyzers/static/your_analyzer_name.py
-import subprocess
-import os
-from .base import StaticAnalyzer
+# app/analyzers/static/myanalyzer.py   (or app/analyzers/dynamic/...)
+from ..base import BaseSubprocessAnalyzer
 
-class YourAnalyzer(StaticAnalyzer):
-    def __init__(self, config):
-        super().__init__(config)
-        # Optional: set up logging
-        # self.logger = logging.getLogger("LitterBox")
-    
-    def analyze(self, file_path):
+
+class MyAnalyzer(BaseSubprocessAnalyzer):
+    tool_section = 'static'        # or 'dynamic'
+    tool_name = 'myanalyzer'       # must match the config key
+    target_kwarg = 'file_path'     # 'file_path' for static, 'pid' for dynamic
+    abspath_targets = True         # apply abspath() to tool_path + target before formatting
+
+    def _parse_output(self, stdout):
+        """Convert raw tool stdout into a serializable dict.
+
+        Return whatever shape makes sense for your tool — a list of findings,
+        a nested dict, etc. The frontend / report templates consume this from
+        `findings` in the envelope, so design it for that consumer.
         """
-        Analyze a file and store results in self.results
-        """
-        try:
-            # Get tool configuration
-            tool_config = self.config['analysis']['static']['your_analyzer_name']
-            
-            # Build and execute command
-            command = tool_config['command'].format(
-                tool_path=os.path.abspath(tool_config['tool_path']),
-                file_path=os.path.abspath(file_path)
-            )
-            
-            process = subprocess.Popen(
-                command,
-                shell=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                universal_newlines=True
-            )
-            
-            stdout, stderr = process.communicate(timeout=tool_config.get('timeout', 300))
-            
-            # Parse output
-            findings = self._parse_output(stdout)
-            
-            # Store results
-            self.results = {
-                'status': 'completed' if process.returncode == 0 else 'failed',
-                'scan_info': {
-                    'target': file_path,
-                    'tool': 'YourAnalyzer'
-                },
-                'findings': findings,
-                'errors': stderr if stderr else None
-            }
-            
-        except Exception as e:
-            self.results = {
-                'status': 'error',
-                'error': str(e)
-            }
-    
-    def _parse_output(self, output):
-        """
-        Parse your tool's output into a structured format.
-        The exact structure will depend on your tool's output format.
-        """
-        findings = {}  # Create appropriate structure based on your tool
-        
-        # Example parsing logic:
-        # for line in output.splitlines():
-        #     if "Finding:" in line:
-        #         # Extract information
-        
+        findings = {'matches': []}
+        for line in stdout.splitlines():
+            line = line.strip()
+            if line.startswith('MATCH:'):
+                findings['matches'].append(line[len('MATCH:'):].strip())
         return findings
-    
-    def cleanup(self):
-        """Most static analyzers don't need cleanup"""
-        pass
 ```
 
-### For Dynamic Analyzers:
+That's the whole analyzer. Some hooks you can optionally override:
+
+| Hook | Purpose |
+|---|---|
+| `_preprocess_stdout(stdout)` | Strip ANSI / dedupe / chunk before parsing |
+| `_postprocess_findings(findings)` | Enrich / sort / aggregate after parsing |
+| `_build_envelope(...)` | Custom result shape (rarely needed) |
+| `_get_cwd(cfg)` | Return a custom working directory for the subprocess |
+| `_on_timeout(cfg)`, `_on_error(exc)` | Customize failure responses |
+
+Class-level attributes you can set:
+
+| Attribute | Default | Purpose |
+|---|---|---|
+| `tool_section` | — | Required: `'static'` or `'dynamic'` |
+| `tool_name` | — | Required: matches the `Config/config.yaml` key |
+| `target_kwarg` | `'pid'` | Format-string keyword: `'file_path'` / `'pid'` / `'directory'` |
+| `extra_format_kwargs` | `()` | Additional config keys forwarded to `command.format()` (e.g. `('rules_path',)` for YARA) |
+| `abspath_targets` | `False` | Run `os.path.abspath()` on `tool_path` and string targets |
+| `use_tool_path_as_cwd` | `False` | Run subprocess with `cwd=dirname(tool_path)` |
+| `use_timeout` | `True` | Set `False` for streaming-output tools that should run open-ended |
+
+---
+
+## Step 3 — Register in `manager.py`
 
 ```python
-# app/analyzers/dynamic/your_analyzer_name.py
-import subprocess
-import os
-from .base import DynamicAnalyzer
-
-class YourDynamicAnalyzer(DynamicAnalyzer):
-    def __init__(self, config):
-        super().__init__(config)
-        # self.pid will be set in analyze()
-    
-    def analyze(self, pid):
-        """
-        Analyze a running process by PID
-        """
-        self.pid = pid
-        try:
-            # Get configuration
-            tool_config = self.config['analysis']['dynamic']['your_analyzer_name']
-            
-            # Build command
-            command = tool_config['command'].format(
-                tool_path=tool_config['tool_path'],
-                pid=pid
-            )
-            
-            # Execute command
-            process = subprocess.Popen(
-                command,
-                shell=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                universal_newlines=True
-            )
-            
-            stdout, stderr = process.communicate(timeout=tool_config.get('timeout', 300))
-            
-            # Parse output
-            findings = self._parse_output(stdout)
-            
-            # Store results
-            self.results = {
-                'status': 'completed' if process.returncode == 0 else 'failed',
-                'findings': findings,
-                'errors': stderr if stderr else None
-            }
-            
-        except Exception as e:
-            self.results = {
-                'status': 'error',
-                'error': str(e)
-            }
-    
-    def _parse_output(self, output):
-        """
-        Parse your tool's output into a structured format.
-        """
-        findings = {}
-        
-        # Your parsing logic here
-        
-        return findings
-    
-    def cleanup(self):
-        """Clean up any resources if needed"""
-        pass
-```
-
-## Step 4: Add Configuration
-
-Add your analyzer configuration to `Config/config.yaml`:
-
-### For Static Analyzers:
-
-```yaml
-analysis:
-  static:
-    your_analyzer_name:
-      enabled: true
-      tool_path: ".\\Scanners\\YourTool\\your_tool.exe"
-      command: "{tool_path} -options {file_path}"
-      timeout: 120
-```
-
-### For Dynamic Analyzers:
-
-```yaml
-analysis:
-  dynamic:
-    your_analyzer_name:
-      enabled: true
-      tool_path: ".\\Scanners\\YourTool\\your_tool.exe"
-      command: "{tool_path} -options {pid}"
-      timeout: 120
-```
-
-## Step 5: Register Your Analyzer
-
-Import and register your analyzer in `app/analyzers/manager.py`:
-
-```python
-# Import at top of file
-from .static.your_analyzer_name import YourAnalyzer
-# OR
-from .dynamic.your_analyzer_name import YourDynamicAnalyzer
+# app/analyzers/manager.py
+from .static.myanalyzer import MyAnalyzer
 
 class AnalysisManager:
-    # Add to appropriate dictionary
     STATIC_ANALYZERS = {
         'yara': YaraStaticAnalyzer,
         'checkplz': CheckPlzAnalyzer,
         'stringnalyzer': StringsAnalyzer,
-        'your_analyzer_name': YourAnalyzer  # Add here - key must match config name
+        'myanalyzer': MyAnalyzer,           # <- add here
     }
-
+    # OR for dynamic:
     DYNAMIC_ANALYZERS = {
         'yara': YaraDynamicAnalyzer,
         'pe_sieve': PESieveAnalyzer,
-        'moneta': MonetaAnalyzer,
-        'patriot': PatriotAnalyzer,
-        'hsb': HSBAnalyzer,
-        'rededr': RedEdrAnalyzer,
-        'your_analyzer_name': YourDynamicAnalyzer  # Add here - key must match config name
+        # ...
+        'myanalyzer': MyAnalyzer,           # <- add here
     }
 ```
 
-## Key Concepts and Best Practices
+The dict key MUST match `tool_name` and the config key (Step 4).
 
-### Configuration Pattern
+---
 
-The standard pattern uses Python string formatting for commands:
-- `{tool_path}` - Path to your tool executable
-- `{file_path}` - For static analyzers, path to the file
-- `{pid}` - For dynamic analyzers, process ID to analyze
+## Step 4 — Add the config block
 
-### Error Handling
-
-Always wrap analysis in try-except blocks and provide informative error messages:
-
-```python
-try:
-    # Analysis code
-except Exception as e:
-    self.results = {
-        'status': 'error',
-        'error': str(e)
-    }
+```yaml
+# Config/config.yaml
+analysis:
+  static:                                   # or dynamic:
+    myanalyzer:
+      enabled: true
+      tool_path: ".\\Scanners\\MyTool\\mytool.exe"
+      command: "{tool_path} --format json {file_path}"
+      timeout: 120
 ```
 
-### Results Structure
+`enabled: false` keeps the analyzer registered but disables it at run time — cleaner than commenting out the block.
 
-Follow this pattern for consistency with other analyzers:
-
-```python
-self.results = {
-    'status': 'completed',  # or 'failed' or 'error'
-    'findings': {           # Structure depends on your analyzer
-        # Tool-specific findings
-    },
-    'errors': stderr if stderr else None
-}
-```
-
-### Path Handling
-
-Always use `os.path.abspath()` for file paths to prevent relative path issues:
+For YARA-style analyzers that need additional inputs (`{rules_path}`):
 
 ```python
-tool_path = os.path.abspath(tool_config['tool_path'])
-file_path = os.path.abspath(file_path)
+class YaraStaticAnalyzer(BaseSubprocessAnalyzer):
+    tool_section = 'static'
+    tool_name = 'yara'
+    target_kwarg = 'file_path'
+    extra_format_kwargs = ('rules_path',)   # forwarded from config to command.format()
 ```
 
-### Output Parsing
+```yaml
+yara:
+  enabled: true
+  tool_path: ".\\Scanners\\Yara\\yara64.exe"
+  rules_path: ".\\Scanners\\Yara\\LitterBox.yar"
+  command: "{tool_path} -s -m {rules_path} {file_path}"
+  timeout: 120
+```
 
-The `_parse_output()` method structure varies by analyzer but should convert raw tool output to a structured format:
+---
 
-- For line-based output: See `MonetaAnalyzer._parse_output()`
-- For JSON output: See `HollowsHunterAnalyzer.analyze()`
-- For complex parsing: See `HSBAnalyzer._parse_output()`
+## Step 5 — Surface in the UI / score
 
-## Complete Example: File Hash Analyzer
+This is optional but is what makes the analyzer visible to operators.
 
-Here's a complete example of a static analyzer for calculating file hashes:
+**Frontend tab.** Each scanner has a JS module under `app/static/js/results/tools/<scanner>.js` that renders its sub-tab on the dynamic / static results page. Pattern: a render function that consumes the `findings` dict from your analyzer's envelope. See `app/static/js/results/tools/_shared.js` for shared helpers (severity tags, table builders, expand-on-click behavior).
+
+**Risk score.** If your analyzer should bump the **[[Detection Score Explained]]** number, add a contribution in [`app/utils/risk_analyzer.py`](https://github.com/BlackSnufkin/LitterBox/blob/main/app/utils/risk_analyzer.py). Add a small helper called from `_calculate_dynamic_risk()` (or `_calculate_static_risk()`) that reads your tool's findings and returns a (score, factors) pair. Cap your contribution so a single noisy analyzer can't dominate the total.
+
+---
+
+## Pure-Python (non-subprocess) example
+
+Some analyzers don't wrap a CLI tool — they read the file directly. Inherit from `BaseAnalyzer` directly:
 
 ```python
 # app/analyzers/static/hash_analyzer.py
 import hashlib
 import os
-from .base import StaticAnalyzer
 
-class HashAnalyzer(StaticAnalyzer):
+from ..base import BaseAnalyzer
+
+
+class HashAnalyzer(BaseAnalyzer):
     def analyze(self, file_path):
-        """Calculate various hashes for the input file."""
         try:
-            tool_config = self.config['analysis']['static'].get('hash_analyzer', {})
-            block_size = tool_config.get('block_size', 65536)
-            
-            hashes = self._calculate_hashes(file_path, block_size)
-            
+            cfg = self.config['analysis']['static'].get('hash_analyzer', {})
+            block_size = cfg.get('block_size', 65536)
+
+            md5, sha1, sha256 = hashlib.md5(), hashlib.sha1(), hashlib.sha256()
+            with open(file_path, 'rb') as f:
+                for chunk in iter(lambda: f.read(block_size), b''):
+                    for h in (md5, sha1, sha256):
+                        h.update(chunk)
+
             self.results = {
                 'status': 'completed',
-                'scan_info': {
-                    'target': file_path,
-                    'tool': 'HashAnalyzer'
-                },
                 'findings': {
-                    'hashes': hashes,
-                    'file_size': os.path.getsize(file_path)
+                    'hashes': {
+                        'md5': md5.hexdigest(),
+                        'sha1': sha1.hexdigest(),
+                        'sha256': sha256.hexdigest(),
+                    },
+                    'file_size': os.path.getsize(file_path),
                 },
-                'errors': None
+                'errors': None,
             }
-            
         except Exception as e:
-            self.results = {
-                'status': 'error',
-                'error': str(e)
-            }
-    
-    def _calculate_hashes(self, file_path, block_size):
-        """Calculate MD5, SHA1, and SHA256 hashes of a file."""
-        md5 = hashlib.md5()
-        sha1 = hashlib.sha1()
-        sha256 = hashlib.sha256()
-        
-        with open(file_path, 'rb') as f:
-            for block in iter(lambda: f.read(block_size), b''):
-                md5.update(block)
-                sha1.update(block)
-                sha256.update(block)
-        
-        return {
-            'md5': md5.hexdigest(),
-            'sha1': sha1.hexdigest(),
-            'sha256': sha256.hexdigest()
-        }
-    
+            self.results = {'status': 'error', 'error': str(e)}
+
     def cleanup(self):
         pass
 ```
 
-Configuration in `config.yaml`:
-
 ```yaml
+# Config/config.yaml
 analysis:
   static:
     hash_analyzer:
       enabled: true
       block_size: 65536
 ```
+
+```python
+# app/analyzers/manager.py
+STATIC_ANALYZERS = {
+    # ...
+    'hash_analyzer': HashAnalyzer,
+}
+```
+
+---
+
+## Result envelope contract
+
+Every analyzer's `self.results` should be one of these shapes — the rest of the system (rendering, scoring, report generation) expects it:
+
+```python
+# success
+{'status': 'completed', 'findings': {...}, 'errors': None}
+
+# failed (subprocess returned non-zero)
+{'status': 'failed',    'findings': {...}, 'errors': 'stderr text or None'}
+
+# timeout
+{'status': 'timeout',   'error': 'Analysis timed out after 120 seconds'}
+
+# generic error
+{'status': 'error',     'error': 'exception message'}
+```
+
+`BaseSubprocessAnalyzer` builds this shape automatically. If you handcraft it, match the keys exactly.
+
+---
+
+## See also
+
+- **[[Application Architecture]]** — analyzer pipeline and saved-JSON layout
+- **[[Configuration Reference]]** — every existing analyzer's config block
+- **[[Detection Score Explained]]** — how to wire a new analyzer into the score
+- **[[YARA Rules Management]]** — concrete example of `extra_format_kwargs` usage
+- [`app/analyzers/base.py`](https://github.com/BlackSnufkin/LitterBox/blob/main/app/analyzers/base.py) — full `BaseSubprocessAnalyzer` source
