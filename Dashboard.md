@@ -36,14 +36,14 @@ The `/` page is the operator landing screen — at-a-glance health, scanner inve
 
 ## Data sources
 
-The dashboard JS makes three async calls in parallel on load:
+The dashboard makes two async fetches:
 
-| Endpoint | Card | Refresh |
+| Endpoint | Drives | Refresh |
 |---|---|---|
-| `GET /health` | Sandbox health | once on load |
-| `GET /api/system/scanners` | Local scanners | once on load |
-| `GET /api/edr/agents/status` | EDR fleet | every 30s |
+| `GET /health` | Sandbox health + Local scanners + EDR fleet (one unified payload) | every 60s |
 | `GET /files` | Recent samples | every 60s |
+
+`/health` covers all three top cards in a single request — it returns scanner inventory under `scanners.rows`/`counts`, EDR reachability under `edr_agents.agents`, and boot-validation issues at the top level.
 
 Polling pauses when the tab is hidden (`document.visibilityState === 'hidden'`) and resumes — with one immediate refresh — when it becomes visible again.
 
@@ -63,7 +63,7 @@ Issues are listed verbatim. The most common ones:
 
 ## Local scanners card
 
-Backed by `/api/system/scanners`. Per-scanner row with:
+Backed by `/health`'s `scanners.rows` array. Per-scanner row with:
 
 | Field | Meaning |
 |---|---|
@@ -81,7 +81,7 @@ The dashboard groups by `static` / `dynamic` / `holygrail` and color-codes:
 
 ## EDR fleet card
 
-Backed by `/api/edr/agents/status`. For each registered profile (one YAML under `Config/edr_profiles/`) it shows:
+Backed by `/health`'s `edr_agents.agents` array (which delegates to the same TTL-cached probe `/api/edr/agents/status` exposes). For each registered profile (one YAML under `Config/edr_profiles/`) it shows:
 
 - **Profile name + display name** (from the YAML)
 - **Kind** — `elastic` or `fibratus`
@@ -90,9 +90,9 @@ Backed by `/api/edr/agents/status`. For each registered profile (one YAML under 
 - **Hostname / agent version** — self-reported by `/api/info`
 - **Lock state** — `free` / `in_use` (from `/api/lock/status`)
 
-The probe is server-side cached with a 30s TTL and continuously pre-warmed by a background poller in [`app/services/edr_health.py`](https://github.com/BlackSnufkin/LitterBox/blob/main/app/services/edr_health.py). Steady-state dashboard fetches return instantly from cache. First request after boot waits one probe cycle.
+The probe is server-side cached with a 30s TTL and continuously pre-warmed by a background poller in [`app/services/edr_health.py`](https://github.com/BlackSnufkin/LitterBox/blob/main/app/services/edr_health.py). Steady-state fetches return instantly from cache. First request after boot waits one probe cycle.
 
-`?refresh=1` on the endpoint forces a synchronous re-probe (debug aid).
+`?refresh=1` on `/api/edr/agents/status` forces a synchronous re-probe (debug aid).
 
 ---
 

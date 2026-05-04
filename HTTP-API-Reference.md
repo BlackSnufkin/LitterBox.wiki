@@ -84,10 +84,11 @@ Status codes for analysis:
 
 | Method | Path | Returns |
 |---|---|---|
-| `GET` | `/health` | `{status: ok\|degraded, issues: [...], configuration: {...}}` — boot-time validation |
-| `GET` | `/api/system/scanners` | `{scanners: [{group, name, enabled, tool_path, exists, status}], counts: {...}}` |
+| `GET` | `/health` | Unified sandbox status — `{status, issues, sandbox: {...}, scanners: {rows, counts}, edr_agents: {agents}}`. One fetch covers boot validation + scanner inventory + EDR fleet reachability |
 | `GET` | `/files` | `{driver_based, payload_based, pid_based}` — full sample inventory |
 | `POST` | `/cleanup` | Clears `Uploads/`, `Results/`, doppelganger DB, PE-Sieve analysis folders, HolyGrail results |
+
+`/api/edr/agents/status` is still available for callers that only need the focused EDR-fleet payload (e.g. the all-in-one preflight, the `/whiskers` agents page) — it shares the same TTL-cached probe as `/health`'s `edr_agents` block. There's no separate `/api/system/scanners` route any more — read `scanners.rows` from `/health`.
 
 ---
 
