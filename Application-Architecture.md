@@ -95,8 +95,7 @@ app/
 │   │                       # /summary, /files
 │   ├── doppelganger.py     # /doppelganger
 │   ├── management.py       # /cleanup, /health, DELETE /file/<target>
-│   └── api.py              # /api/results/..., /api/edr/..., /api/system/scanners,
-│                           # /api/report/<target>
+│   └── api.py              # /api/results/..., /api/edr/..., /api/report/<target>
 ├── services/
 │   ├── rendering.py        # render_pid_results, render_file_results
 │   ├── summary.py          # process_pid_summary, process_file_summary
