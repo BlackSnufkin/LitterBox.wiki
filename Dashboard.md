@@ -51,7 +51,7 @@ Polling pauses when the tab is hidden (`document.visibilityState === 'hidden'`) 
 
 ## Sandbox health card
 
-Backed by `/health`. Returns `{status, issues, configuration: {...}}`. Top-level status is `ok` (no issues) or `degraded` (one or more configuration problems — missing tool path, unwritable upload folder, etc.).
+Backed by `/health`'s top-level `status` + `issues`. Status is `ok` (no issues) or `degraded` (one or more configuration problems — missing tool path, unwritable upload folder, etc.). The `sandbox` block reports `upload_folder_accessible`. The `scanners` and `edr_agents` blocks drive the other two cards on this page.
 
 Issues are listed verbatim. The most common ones:
 
