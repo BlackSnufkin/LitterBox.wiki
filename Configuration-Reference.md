@@ -29,13 +29,26 @@ application:
 ```yaml
 utils:
   allowed_extensions:
+    # Executables / loaders / drivers
     - exe
     - dll
     - bin
-    - docx
-    - xlsx
-    - lnk
     - sys
+    - lnk
+    # Word (OOXML + legacy CFBF)
+    - docx
+    - docm        # macro-enabled
+    - dotm        # template macro-enabled (T1221 target)
+    - doc         # Word 97-2003 -- frequently weaponised with VBA macros
+    - rtf         # OLE-embedded payloads
+    # Excel (OOXML + legacy CFBF)
+    - xlsx
+    - xlsm        # macro-enabled
+    - xltm        # template macro-enabled
+    - xls         # Excel 97-2003 (VBA + Excel 4.0 / XLM macros)
+    # HTML / HTM -- routed through the SmuggleShield-derived analyzer
+    - html
+    - htm
   max_file_size: 104857600        # 100 MB
   upload_folder: "Uploads"
   result_folder: "Results"
@@ -44,7 +57,7 @@ utils:
 
 | Key | Notes |
 |---|---|
-| `allowed_extensions` | Hard whitelist for `/upload`. `.sys` is what gates the BYOVD path |
+| `allowed_extensions` | Hard whitelist for `/upload`. The list groups into Executables / Word / Excel / HTML. Each group routes to a different per-file-type analyzer at upload time (PE → `forensics.SecurityAnalyzer`, Office → `utils/office.py`, HTML → `utils/htmlsmuggle.py`, LNK → `utils/lnk.py`). `.sys` is what gates the BYOVD / HolyGrail path. The upload page also gates which analysis tabs are visible per family — office + html only show Static. |
 | `max_file_size` | Bytes. Whiskers separately accepts up to 200 MB to leave envelope headroom |
 | `upload_folder` | Where uploaded samples go (`<hash>_<original-name>`) |
 | `result_folder` | Where per-sample result folders are written |

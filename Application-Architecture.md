@@ -105,10 +105,13 @@ app/
 │   └── error_handling.py   # @error_handler decorator
 ├── utils/
 │   ├── file_io.py          # FileTypeDetector, save_uploaded_file, get_pe_info
+│   ├── office.py           # get_office_info — olevba VBA + T1221 external-rels
+│   ├── lnk.py              # get_lnk_info — Windows shortcut forensics
+│   ├── htmlsmuggle.py      # get_html_smuggle_info — SmuggleShield-derived patterns
+│   ├── forensics.py        # SecurityAnalyzer (PE imports + MalAPI), entropy
 │   ├── validators.py
 │   ├── path_manager.py     # find_file_by_hash (mtime-cached)
 │   ├── risk_analyzer.py    # RiskCalculator + calculate_risk
-│   ├── forensics.py        # SecurityAnalyzer (MalAPI), entropy
 │   ├── json_helpers.py
 │   └── reporting.py        # generate_html_report
 ├── analyzers/
